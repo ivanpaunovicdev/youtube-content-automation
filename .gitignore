@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+credentials.json
+client_secret*.json
+token*.json
+backups/
+exports/
+private/
