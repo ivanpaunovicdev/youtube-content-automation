@@ -28,6 +28,11 @@ test('every setting is documented and present in the example', () => {
   const used = new Set([...V2.matchAll(/hb2Setting_\('(\w+)'\)/g)].map(m => m[1]));
   assert.deepEqual([...used].sort(), Object.keys(EXAMPLE_CONFIG).sort());
   for (const key of used) assert.ok(docs.includes('`' + key + '`'), key);
+  const replace = JSON.parse(read('examples/replace-promotion.example.json'));
+  for (const key of Object.keys(replace)) {
+    assert.ok(used.has(key.replace('HB2_PREVIOUS_', 'HB2_')), key);
+    assert.ok(docs.includes('`' + key + '`'), key);
+  }
 });
 
 test('V1: backup, batch and audit work together', () => {

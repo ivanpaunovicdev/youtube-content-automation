@@ -36,28 +36,3 @@ test('scheduling can be turned off mid-campaign and the campaign finished by han
   env.call('hb2RunBatch');
   assert.equal(env.state.updates.length, 300);
 });
-
-/** Finishes one campaign, changes the settings, then runs another. */
-function secondCampaign(changes) {
-  const env = createEnvironment({ videos: [video('a', 'Text')] });
-  const old = env.run('hb2Expected_()');
-  env.call('hb2Prepare');
-  env.call('hb2RunBatch');
-  Object.assign(env.state.props, changes);
-  env.call('hb2Prepare');
-  env.call('hb2RunBatch');
-  return { env, old, text: env.state.videos.get('a').snippet.description };
-}
-
-test('known limitation: a new code or link is added above the earlier block', () => {
-  const code = secondCampaign({ HB2_PROMO_CODE: 'SUMMER20' });
-  assert.equal(code.text, code.env.run('hb2Expected_()') + '\n' + code.old + '\nText');
-  const link = secondCampaign({ HB2_STORE_URL: 'https://shop.example.org/' });
-  assert.ok(link.text.includes('https://shop.example.org/') && link.text.includes('https://store.example.com/'));
-});
-
-test('known limitation: new wording with the same code goes to review unchanged', () => {
-  const { env, old, text } = secondCampaign({ HB2_PRIMARY_TAIL: 'i ostvari 20% popusta.' });
-  assert.deepEqual(env.statuses(), ['REVIEW']);
-  assert.equal(text, old + '\nText');
-});

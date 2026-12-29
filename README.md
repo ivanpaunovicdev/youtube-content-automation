@@ -19,7 +19,7 @@ V2 is based on the production script, with channel-specific values moved to Scri
 
 - **Resumable batches:** progress is saved after every row, and the next run continues from there.
 - **Backup first:** original descriptions are written to a new Google Sheet before any update.
-- **Conservative text changes:** a known promo block is replaced, unrelated lines are kept, and ambiguous descriptions are marked `REVIEW`.
+- **Safe promotion changes:** a complete, exactly matching old promo block is replaced, unrelated lines are kept, and anything ambiguous is marked `REVIEW`.
 - **Change detection:** a description edited after the backup is not overwritten.
 - **Visibility rules:** private videos are skipped, and unlisted videos that match a configurable pattern are excluded.
 - **Quota-aware operation:** updates per run are capped, and quota errors are recognized, logged and never counted against a video.
@@ -146,7 +146,7 @@ With a current version of Node.js:
 node --test
 ```
 
-The tests cover text transformation, batching, quota stops, failed videos, exact backups, interrupted writes, rescans, protection rules, triggers, and agreement between the documentation and the code. One test simulates 60 days of uploads, edits and random failures and checks that no promotion is duplicated, no eligible video is skipped, and every updated video has an exact backup. They use in-memory mocks. They are not integration tests against Google services, and this configurable edition has not been run against a live channel.
+The tests cover text transformation, promotion replacement, batching, quota stops, failed videos, exact backups, interrupted writes, rescans, protection rules, triggers, and agreement between the documentation and the code. One test simulates 60 days of uploads, edits and random failures and checks that no promotion is duplicated, no eligible video is skipped, and every updated video has an exact backup. They use in-memory mocks. They are not integration tests against Google services, and this configurable edition has not been run against a live channel.
 
 ## Running a Campaign
 
@@ -155,19 +155,38 @@ The system is meant to be run by hand, when you decide to change descriptions in
 ### Start a new campaign
 
 1. Run `hb2Status()`. If it shows `READY true`, a campaign is still active: finish it before changing any settings.
-2. Update the Script Properties. If your videos already contain an earlier promo block, read the warning below first.
-3. Follow the four steps in [Dry Run and Verification](#dry-run-and-verification).
+2. Update the Script Properties. If your videos already have a promo block, set the previous values too, as described in [Replace an existing promotion](#replace-an-existing-promotion).
+3. Follow the four steps in [Dry Run and Verification](#dry-run-and-verification). If the `hb2Prepare()` log shows `ERROR` videos from an earlier campaign, run `hb2RetryErrors()` to include them.
 4. Run `hb2RunBatch()`. **This updates live videos.**
 5. Run it again until the log shows `BATCH COMPLETE`. Each run continues where the last one stopped.
 
 A batch stops after 180 updates, or stops starting new rows after 200 seconds. With the default API quota, expect about one full batch per day. Both limits are in the `HB2` object.
 
-> [!WARNING]
-> V2 does not replace a promo block whose text has changed.
-> - **New code or new store link:** the new block is added above the old one, or above what is left of it.
-> - **Same code, new wording:** the videos are marked `REVIEW` and not updated.
->
-> Try a changed promotion with `hb2UpdateOneTest()` on one video before running a batch.
+### Replace an existing promotion
+
+The code, discount, wording and link can all change between campaigns. No code changes are needed:
+
+1. Before editing a value, copy the old one into the matching property below.
+2. Enter the new value in the regular property. Leave the previous property out if that part stays the same.
+3. Run `hb2TestTransform()`. It logs the previous block and the new block. **Check that the previous block is exactly what your videos contain now.**
+4. Continue with step 3 of [Start a new campaign](#start-a-new-campaign).
+
+| Optional property | Old value of |
+| --- | --- |
+| `HB2_PREVIOUS_PROMO_CODE` | `HB2_PROMO_CODE` |
+| `HB2_PREVIOUS_PRIMARY_LEAD` | `HB2_PRIMARY_LEAD` |
+| `HB2_PREVIOUS_PRIMARY_TAIL` | `HB2_PRIMARY_TAIL` |
+| `HB2_PREVIOUS_SECONDARY_LEAD` | `HB2_SECONDARY_LEAD` |
+| `HB2_PREVIOUS_SECONDARY_TAIL` | `HB2_SECONDARY_TAIL` |
+| `HB2_PREVIOUS_STORE_URL` | `HB2_STORE_URL` |
+
+A complete example is in [`examples/replace-promotion.example.json`](examples/replace-promotion.example.json).
+
+**What is replaced:** one complete previous block, meaning consecutive lines with the exact promo text, the store link and the separator. A block with only the first-language line is also recognized. Every other line is kept exactly as it is, and the new block goes to the top.
+
+**What goes to `REVIEW` instead:** edited or incomplete blocks, repeated blocks, blocks from an older campaign, and descriptions that still promote the old code elsewhere. A code or link in ordinary text is never treated as a block and never removed.
+
+**If you forget the previous values,** videos with the old block go to `REVIEW` and are not updated. Add the values, run `hb2RepairExistingBackup()`, and continue with `hb2RunBatch()`.
 
 ### Track progress
 
@@ -236,17 +255,16 @@ Google's documented default is 10,000 units per day for these endpoints. A video
 - Do not edit columns A to E of the tracking sheet, because later scans compare against them.
 - If YouTube itself alters the text while saving, an interrupted update can still be marked `REVIEW_CHANGED`.
 - The protected-video check is a text pattern. It cannot recognize a sensitive video whose title and description do not match.
-- Line endings are normalized, and blank lines at the start and end of a description are removed.
+- When a block is added to a description without a configured previous one, line endings are normalized and blank lines at the start and end are removed. Replacing a previous block does not do this.
 - Exact text storage is tested against a mock of Google Sheets and has not yet been confirmed in a real spreadsheet. The read-back check guards against a difference.
 - Only videos returned by the channel's uploads playlist are included.
-- V2 cannot replace an earlier promo block with different text. See [Start a new campaign](#start-a-new-campaign).
+- Only one previous promotion can be configured at a time. Videos that still have an older one go to `REVIEW`.
 - The block layout, including its emoji and separator, is fixed in the code.
 
 Test on a small or noncritical channel before using this in production.
 
 ## Future Improvements
 
-- Replace a previous promo block when the code, link or wording changes
 - Run an integration test on a separate test channel
 - Send a notification when `REVIEW` or `ERROR` rows need attention
 - Add a restore function that uses the backup sheet

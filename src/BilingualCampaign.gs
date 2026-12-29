@@ -35,7 +35,7 @@ function hb2Escape_(s){return s.replace(/[.*+?^${}()|[\]\\\/]/g,'\\$&');}
 /** Matches a promo line that starts with one of the given lead-ins, for any quote style. */
 function hb2PromoRegex_(leads){return new RegExp('^💸\\s*(?:'+leads.map(hb2Escape_).join('|')+')\\s*["“”]'+hb2Escape_(HB2.promoCode)+'["“”]','i');}
 /** Store host without its last label, e.g. "store.example" for https://store.example.com/ */
-function hb2StoreHost_(){return HB2.storeUrl.replace(/^https?:\/\//i,'').split('/')[0].replace(/\.[^.]*$/,'');}
+function hb2StoreHost_(url=HB2.storeUrl){return url.replace(/^https?:\/\//i,'').split('/')[0].replace(/\.[^.]*$/,'');}
 /** True for quota and rate-limit errors: they affect the whole run, not one video. */
 function hb2IsQuotaError_(e){
   const reasons=((e&&e.details&&e.details.errors)||[]).map(x=>String((x&&x.reason)||''));
@@ -55,14 +55,81 @@ function hb2Expected_(){return [HB2.sr,HB2.en,HB2.store,HB2.sep].join('\n');}
 function hb2Channel_(){const r=YouTube.Channels.list('id,contentDetails',{mine:true});const c=(r.items||[])[0];if(!c||c.id!==HB2.channelId)throw Error('Wrong channel. STOP.');return c;}
 function hb2Sheet_(){const id=PropertiesService.getScriptProperties().getProperty(HB2.sheetKey);if(!id)throw Error('Missing backup; run hb2Prepare.');return SpreadsheetApp.openById(id).getSheets()[0];}
 function hb2PromoLine_(s){return hb2PromoRegex_([HB2.primaryLead,HB2.secondaryLead]).test(s.trim());}
-function hb2StoreLine_(s){return new RegExp('^👉\\s*'+hb2Escape_(HB2.storeUrl.replace(/\/$/,''))+'\\/?\\s*👈\\s*$','i').test(s.trim());}
+function hb2StoreLine_(s,url=HB2.storeUrl){return new RegExp('^👉\\s*'+hb2Escape_(url.replace(/\/$/,''))+'\\/?\\s*👈\\s*$','i').test(s.trim());}
 function hb2Evidence_(title,desc,visibility){
   if(visibility!=='unlisted')return false;
   return new RegExp(HB2.protectedPattern,'i').test(title+'\n'+desc);
 }
+/**
+ * The promotion being replaced, from the optional HB2_PREVIOUS_* properties.
+ * A property that is not set means that part did not change. Returns null if nothing changed.
+ */
+function hb2Previous_(){
+  const old={};let changed=false;
+  for(const name of ['PROMO_CODE','PRIMARY_LEAD','PRIMARY_TAIL','SECONDARY_LEAD','SECONDARY_TAIL','STORE_URL']){
+    const now=hb2Setting_('HB2_'+name);
+    old[name]=String(hb2SettingsCache_['HB2_PREVIOUS_'+name]||'').trim()||now;
+    if(old[name]!==now)changed=true;
+  }
+  if(!changed)return null;
+  return {code:old.PROMO_CODE,leads:[old.PRIMARY_LEAD,old.SECONDARY_LEAD],url:old.STORE_URL,
+    sr:'💸 '+old.PRIMARY_LEAD+' "'+old.PROMO_CODE+'" '+old.PRIMARY_TAIL,
+    en:'💸 '+old.SECONDARY_LEAD+' "'+old.PROMO_CODE+'" '+old.SECONDARY_TAIL};
+}
+/**
+ * Finds complete previous blocks: consecutive lines with the exact promo text (both languages,
+ * or the first one only), the store link and the separator. Returns [first, last] line indexes.
+ */
+function hb2FindPrevious_(lines,previous){
+  const at=i=>(lines[i]||'').trim(),found=[];
+  for(let i=0;i<lines.length;i++){
+    if(at(i)!==previous.sr)continue;
+    const link=at(i+1)===previous.en?i+2:i+1;
+    if(hb2StoreLine_(at(link),previous.url)&&at(link+1)===HB2.sep){found.push([i,link+1]);i=link+1;}
+  }
+  return found;
+}
+/** True if a line mentions a promo code next to promo wording or the store name. */
+function hb2MentionsPromo_(lines,previous){
+  const mentions=(code,leads,url)=>{
+    const c=new RegExp(hb2Escape_(code),'i');
+    const context=new RegExp(['promo code','promo kod'].concat([...leads,hb2StoreHost_(url)].map(hb2Escape_)).join('|'),'i');
+    return lines.some(x=>c.test(x)&&context.test(x));
+  };
+  return mentions(HB2.promoCode,[HB2.primaryLead,HB2.secondaryLead],HB2.storeUrl)
+    ||!!previous&&mentions(previous.code,previous.leads,previous.url);
+}
+/** True if the lines still hold something shaped like a promo block that was not recognized. */
+function hb2LooksLikeBlock_(lines,previous){
+  const leads=[HB2.primaryLead,HB2.secondaryLead].concat(previous?previous.leads:[]);
+  const opening=new RegExp('^💸\\s*(?:'+leads.map(hb2Escape_).join('|')+')\\s*["“”]','i');
+  return lines.some((x,i)=>{
+    const s=x.trim();
+    if(opening.test(s))return true;
+    if(previous&&previous.url!==HB2.storeUrl&&hb2StoreLine_(s,previous.url))return true;
+    return /^💸.*["“”].+["“”]/.test(s)&&lines.slice(i+1,i+4).some(hb2LinkLine_);
+  });
+}
+/** A link in the block's format, whatever its address. */
+function hb2LinkLine_(s){return /^👉\s*https?:\/\/\S+\s*👈$/i.test(s.trim());}
 /** null = manual review. Preserve every unrelated line, including sponsor placements. */
 function hb2Transform_(original){
-  const src=String(original||'').replace(/\r\n/g,'\n');
+  const raw=String(original||''),expected=hb2Expected_(),previous=hb2Previous_();
+  const done=raw===expected||raw.startsWith(expected+'\n');
+  if(previous){
+    // Replace one complete previous block and keep every other line exactly as it is.
+    const all=(done?raw.slice(expected.length+1):raw).split('\n'),found=hb2FindPrevious_(all,previous);
+    if(found.length>1)return null;
+    if(found.length===1){
+      const kept=all.filter((_,i)=>i<found[0][0]||i>found[0][1]);
+      if(hb2LooksLikeBlock_(kept,previous)||hb2MentionsPromo_(kept,previous))return null;
+      const text=kept.join('\n'),replaced=expected+(text?'\n'+text:'');
+      return replaced.length>5000?null:replaced;
+    }
+    if(hb2LooksLikeBlock_(all,previous)&&(done||!all.some(hb2PromoLine_)))return null;
+  }
+  if(done)return raw;
+  const src=raw.replace(/\r\n/g,'\n');
   if(src===hb2Expected_()||src.startsWith(hb2Expected_()+'\n'))return src;
   const lines=src.split('\n');
   const promoIdx=[];
@@ -89,9 +156,7 @@ function hb2Transform_(original){
   }
   // Handle an old leading promo block without extra SR/EN lines.
   if(!promoIdx.length){
-    const code=new RegExp(hb2Escape_(HB2.promoCode),'i');
-    const context=new RegExp(['promo code','promo kod',HB2.primaryLead,HB2.secondaryLead,hb2StoreHost_()].map((x,i)=>i<2?x:hb2Escape_(x)).join('|'),'i');
-    if(lines.some(x=>code.test(x)&&context.test(x)))return null;
+    if(hb2MentionsPromo_(lines,previous))return null;
   }
   // If store and divider follow SR/EN (with or without an intervening EN line), remove them once.
   if(promoIdx.length){
@@ -103,6 +168,12 @@ function hb2Transform_(original){
       if(k<lines.length&&lines[k].trim()===HB2.sep)remove.add(k);
     }
   }
+  // A link in block format right after a removed promo line belongs to an unknown block.
+  for(const i of promoIdx){
+    let j=i+1;while(j<lines.length&&(remove.has(j)||lines[j].trim()===''))j++;
+    if(j<lines.length&&j<=i+4&&!lines.slice(i+1,j).some(x=>hb2StoreLine_(x))&&hb2LinkLine_(lines[j]))return null;
+  }
+  if(hb2LooksLikeBlock_(lines.filter((_,i)=>!remove.has(i)),previous))return null;
   const rest=lines.filter((_,i)=>!remove.has(i)).join('\n').replace(/^\n+/,'').replace(/\n+$/,'');
   const desired=hb2Expected_()+(rest?'\n'+rest:'');
   if(desired.length>5000)return null;
@@ -314,6 +385,13 @@ function hb2TestTransform(){
   ];
   cases.forEach((c,i)=>{const got=hb2Transform_(c[0]);if(got!==c[1])throw Error('TEST '+(i+1)+' FAILED\n'+got);});
   if(hb2Transform_(HB2.sr+'\n'+HB2.sr)!==null)throw Error('duplicate promo test failed');
+  const previous=hb2Previous_();
+  if(previous){
+    const block=[previous.sr,previous.en,'👉 '+previous.url+' 👈',HB2.sep].join('\n');
+    if(hb2Transform_(block+'\nMoj opis')!==wanted)throw Error('previous block replacement test failed');
+    console.log('PREVIOUS BLOCK (will be removed):\n'+block);
+  }else console.log('No previous promotion configured.');
+  console.log('NEW BLOCK:\n'+hb2Expected_());
   console.log('6/6 TESTS PASS; NO YOUTUBE CHANGES.');
 }
 /** Controlled live test: updates exactly ONE pending video on YouTube and verifies it. */
