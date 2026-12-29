@@ -98,3 +98,11 @@ test('a channel with nothing to do gets no sheet at all', () => {
   assert.equal(env.state.sheets.size, 0);
   assert.equal(env.state.props.HB2_READY, undefined);
 });
+
+test('a video left PENDING in a finished sheet is picked up by the next scan', () => {
+  const env = base();
+  env.call('hb2Prepare');
+  env.state.props.HB2_READY = 'false';
+  days(env, 1);
+  assert.deepEqual([statusOf(env, 'a'), statusOf(env, 'b')], ['UPDATED', 'UPDATED']);
+});

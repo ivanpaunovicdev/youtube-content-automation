@@ -13,7 +13,7 @@ The repository contains two generations:
 | [`src/BilingualCampaign.gs`](src/BilingualCampaign.gs) | V2, current | Two-language promo block, row statuses, manual review, daily scheduling |
 | [`src/Code.gs`](src/Code.gs) | V1 | Single-language campaign with a separate read-only audit |
 
-V2 is the production code with channel-specific values moved to Script Properties. V1 is a generalized edition of the first campaign's code. They use different function names and property keys, so both can be in one Apps Script project.
+V2 is based on the production script, with channel-specific values moved to Script Properties and a set of [reliability fixes](docs/TECHNICAL_NOTES.md#relationship-to-the-production-script) added afterwards. V1 is a generalized edition of the first campaign's code. They use different function names and property keys, so both can be in one Apps Script project.
 
 ## Key Features
 
@@ -22,7 +22,8 @@ V2 is the production code with channel-specific values moved to Script Propertie
 - **Conservative text changes:** a known promo block is replaced, unrelated lines are kept, and ambiguous descriptions are marked `REVIEW`.
 - **Change detection:** a description edited after the backup is not overwritten.
 - **Visibility rules:** private videos are skipped, and unlisted videos that match a configurable pattern are excluded.
-- **Quota-aware operation:** updates per run are capped, and a run stops at the first API error.
+- **Quota-aware operation:** updates per run are capped, and quota errors are recognized, logged and never counted against a video.
+- **Failure isolation:** a video that fails in three runs is marked `ERROR` so the rest can continue, and it can be retried later.
 - **Scheduled execution:** a daily trigger continues the active campaign or scans for new work.
 - **Local tests:** the full workflow runs against mocked Google services, with no YouTube access.
 
@@ -36,12 +37,14 @@ JavaScript (Apps Script V8) · Google Apps Script · YouTube Data API v3 · Goog
 flowchart TD
     T[Daily trigger: hb2Daily] --> A{Campaign active?}
     A -- no --> S[Scan the uploads playlist]
-    S --> B[Back up and classify rows in a new Google Sheet]
+    S --> N{New work found?}
+    N -- no --> E[Keep the current sheet]
+    N -- yes --> B[Back up and classify rows in a new Google Sheet]
     B --> R[Process PENDING rows from the cursor]
     A -- yes --> R
     R --> C{Still safe to update?}
     C -- yes --> U[Update the snippet, mark UPDATED]
-    C -- no --> M[Mark as skipped or for review]
+    C -- no --> M[Mark as skipped, for review or ERROR]
     U --> P[Save status and cursor]
     M --> P
     P --> L{Limit, API error or end?}
@@ -59,7 +62,7 @@ Row statuses, failure behavior and the V1/V2 comparison are in the [technical no
 - **1,109 video descriptions updated** over a multi-day automated campaign
 - **1,241 inventory rows processed**
 
-These figures come from the execution logs. They have not been independently reconciled with the final status of each row in the tracking sheet.
+The campaign ran on the production script, before the reliability fixes in this repository. These figures come from the execution logs. They have not been independently reconciled with the final status of each row in the tracking sheet.
 
 The two numbers measure different things. A processed row is one the cursor has passed. It may have been updated, skipped by a protection rule, or marked for manual review. The last two groups are not broken down here because their exact counts have not been confirmed.
 
@@ -105,7 +108,7 @@ In Script Properties, separate the alternatives in `HB2_PROTECTED_PATTERN` with 
 ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬
 ```
 
-The script creates and manages `HB2_BACKUP_SHEET_ID`, `HB2_CURSOR` and `HB2_READY`. Do not add these yourself.
+The script creates and manages `HB2_BACKUP_SHEET_ID`, `HB2_CURSOR`, `HB2_READY` and `HB2_FAILURES`. Do not add these yourself.
 
 <details>
 <summary>V1 setup</summary>
@@ -127,7 +130,7 @@ V1 keeps one campaign state per project. To start another, archive the backup an
 Run these from the Apps Script editor, in this order:
 
 1. `hb2TestTransform()` checks the text transformation with your settings. It changes nothing.
-2. `hb2Prepare()` scans the channel and creates the backup sheet. It does not change YouTube. Check the rows and statuses before continuing.
+2. `hb2Prepare()` scans the channel and creates the backup sheet if there is new work. It does not change YouTube. Check the rows and statuses before continuing.
 3. `hb2DryRun()` checks up to 15 pending rows against the live descriptions and logs the result. It changes nothing.
 4. `hb2UpdateOneTest()` **updates one live video**, then reads it back to verify the description and visibility.
 
@@ -141,7 +144,7 @@ With a current version of Node.js:
 node --test
 ```
 
-The tests cover text transformation, repeated runs, batching, recovery, protection rules, triggers, and agreement between the documentation and the code. They use in-memory mocks. They are not integration tests against Google services, and this configurable edition has not been run against a live channel.
+The tests cover text transformation, batching, quota stops, failed videos, exact backups, interrupted writes, rescans, protection rules, triggers, and agreement between the documentation and the code. One test simulates 60 days of uploads, edits and random failures and checks that no promotion is duplicated, no eligible video is skipped, and every updated video has an exact backup. They use in-memory mocks. They are not integration tests against Google services, and this configurable edition has not been run against a live channel.
 
 ## Batch Processing and Scheduling
 
@@ -152,23 +155,32 @@ The tests cover text transformation, repeated runs, batching, recovery, protecti
 | `hb2InstallDaily()` | Schedules `hb2Daily` for about 10:00 Europe/Belgrade. Replaces an existing V2 trigger and the first campaign's `autoUpdateMissing` trigger. |
 | `hb2DisableDaily()` | Removes the V2 trigger |
 | `hb2Status()` | Logs the active flag, cursor and backup sheet ID |
+| `hb2RetryErrors()` | Returns `ERROR` rows to the queue for the next batch. Does not change YouTube itself. |
 | `hb2RepairExistingBackup()` | Reclassifies unfinished rows in the current sheet and resets the cursor. Does not change YouTube. |
 
 A batch stops after 180 updates, or stops starting new rows after 200 seconds. Both limits are in the `HB2` object, and the schedule is in `hb2InstallDaily()`.
 
-**New videos:** `BATCH COMPLETE` ends the current campaign but leaves the trigger installed. The next daily run scans the whole channel again and queues any eligible video without the current block. Videos uploaded during an active campaign wait for that next scan. This behavior is confirmed by the code and local tests, not yet by production logs.
+**New videos:** `BATCH COMPLETE` ends the current campaign but leaves the trigger installed. The next daily run scans the whole channel again and queues any eligible video without the current block. This includes a video from which the block was removed by hand. Videos uploaded during an active campaign wait for that next scan. This behavior is confirmed by the code and local tests, not yet by production logs.
+
+**When a new sheet is created:** a scan creates one only if it finds a video to update, or a review or protected case that the current sheet does not already contain with the same description. Otherwise it logs `NO NEW WORK` with the number of open cases and keeps the current sheet. A new sheet also lists all cases that are still open, so nothing disappears from view.
 
 ## API Quota Management and Recovery
 
 Google's documented default is 10,000 units per day for these endpoints. A video update costs 50 units and a read costs 1, so 180 updates use about 9,200 units. Other tools in the same Google Cloud project share the allowance. See Google's [quota costs](https://developers.google.com/youtube/v3/determine_quota_cost).
 
-V2 does not treat quota errors differently from other errors. Any error while processing a row ends the batch and leaves the cursor on that row, and the next run tries it again. This works well for quota and temporary errors. A permanent error on one video keeps blocking the rows behind it until someone resolves it.
+| Problem | What happens |
+| --- | --- |
+| Quota or rate limit | The run stops and logs `QUOTA STOP`. The cursor stays, and the next run retries the same row. It never counts as a failed attempt. |
+| Other error on one video | The run stops, and the next run tries again. After the third failed run in a row, the video is marked `ERROR` and the batch continues. |
+| Google Sheets error while saving | The run stops. It is not counted against the video. |
+| Update accepted, but its status not saved | The next run recognizes the expected result and marks the row `ALREADY_OK`. The update is not repeated. |
 
-If a run ends after YouTube accepts an update but before the sheet is written, the next run sees that the description has changed and marks the row `REVIEW_CHANGED`. The block is not inserted twice, but that row needs a manual check.
+`ERROR` videos stay in the tracking sheet with their original description. Run `hb2RetryErrors()` to try them again. A video is also tried again automatically if its description changes.
 
 ## Backup and Data Protection
 
 - Each campaign creates its own sheet with the original description, title and visibility. Older sheets stay in Google Drive.
+- Video IDs, titles and descriptions are written as plain text and read back. If a value cannot be stored exactly, V2 marks the row `REVIEW` and does not update it, and V1 does not start the campaign.
 - There is no automatic restore. The backup is for manual or custom recovery.
 - Updates send only the video's `snippet`, never its privacy status.
 - A script lock prevents overlapping batches.
@@ -177,12 +189,14 @@ If a run ends after YouTube accepts an update but before the sheet is written, t
 
 ## Limitations and Operational Considerations
 
-- A permanent error on one video can block a campaign, as described above.
-- Every scan creates a new sheet, even when there is nothing to update. With the daily trigger installed, that means one sheet per day after completion.
-- `REVIEW` rows are not resolved automatically and appear again in later scans.
+- A failing video delays the rows behind it by up to two runs before it is marked `ERROR`.
+- During a general outage, up to one video in every three failed runs can be marked `ERROR`. Use `hb2RetryErrors()` afterwards.
+- `REVIEW` and `ERROR` rows need a person to resolve or retry them. The number of open cases is logged after each scan.
+- Do not edit columns A to E of the tracking sheet, because later scans compare against them.
+- If YouTube itself alters the text while saving, an interrupted update can still be marked `REVIEW_CHANGED`.
 - The protected-video check is a text pattern. It cannot recognize a sensitive video whose title and description do not match.
 - Line endings are normalized, and blank lines at the start and end of a description are removed.
-- Google Sheets can interpret text that starts with `=` as a formula, so the backup of such a description may not be exact.
+- Exact text storage is tested against a mock of Google Sheets and has not yet been confirmed in a real spreadsheet. The read-back check guards against a difference.
 - Only videos returned by the channel's uploads playlist are included.
 - The block layout, including its emoji and separator, is fixed in the code.
 
@@ -190,9 +204,8 @@ Test on a small or noncritical channel before using this in production.
 
 ## Future Improvements
 
-- Mark a row that fails permanently and continue, while still stopping on quota errors
-- Skip creating a sheet when a scan finds nothing to update
-- Store backups as plain text so formulas are never interpreted
+- Run an integration test on a separate test channel
+- Send a notification when `REVIEW` or `ERROR` rows need attention
 - Add a restore function that uses the backup sheet
 - Add a read-only summary of row statuses
 
