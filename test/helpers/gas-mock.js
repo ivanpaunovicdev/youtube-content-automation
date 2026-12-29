@@ -40,7 +40,8 @@ function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos =
     locked: false,
     now: 0,
     onUpdate: null,
-    onList: null
+    onList: null,
+    onChannel: null
   };
   const code = source || fs.readFileSync(path.resolve(ROOT, file), 'utf8');
 
@@ -109,7 +110,10 @@ function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos =
     Utilities: { newBlob: text => ({ getBytes: () => [...Buffer.from(text, 'utf8')] }) },
     YouTube: {
       Channels: {
-        list: () => ({ items: [{ id: channelId, contentDetails: { relatedPlaylists: { uploads: 'uploads' } } }] })
+        list() {
+          if (state.onChannel) state.onChannel();
+          return { items: [{ id: channelId, contentDetails: { relatedPlaylists: { uploads: 'uploads' } } }] };
+        }
       },
       PlaylistItems: {
         list(_part, args) {

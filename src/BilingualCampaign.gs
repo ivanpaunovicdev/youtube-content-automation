@@ -3,7 +3,8 @@
  * Requires the YouTube Data API v3 advanced service.
  *
  * Channel-specific values are read from Script Properties (see README).
- * Apart from that configuration layer, the logic is the production code.
+ * Based on the production script, with reliability fixes described in
+ * docs/TECHNICAL_NOTES.md.
  * Ambiguous descriptions are never auto-approved; they are marked for review.
  */
 const HB2 = {
@@ -34,6 +35,14 @@ function hb2Escape_(s){return s.replace(/[.*+?^${}()|[\]\\\/]/g,'\\$&');}
 function hb2PromoRegex_(leads){return new RegExp('^💸\\s*(?:'+leads.map(hb2Escape_).join('|')+')\\s*["“”]'+hb2Escape_(HB2.promoCode)+'["“”]','i');}
 /** Store host without its last label, e.g. "store.example" for https://store.example.com/ */
 function hb2StoreHost_(){return HB2.storeUrl.replace(/^https?:\/\//i,'').split('/')[0].replace(/\.[^.]*$/,'');}
+/** True for quota and rate-limit errors: they affect the whole run, not one video. */
+function hb2IsQuotaError_(e){
+  const reasons=((e&&e.details&&e.details.errors)||[]).map(x=>String((x&&x.reason)||''));
+  return reasons.some(r=>/quotaExceeded|dailyLimitExceeded|rateLimitExceeded|requestsExceedRateLimit/i.test(r))
+    ||/quota|rate.?limit|too many (?:times|requests)/i.test(String((e&&e.message)||e));
+}
+/** Logs a quota error that ends a function; the caller rethrows it. */
+function hb2LogQuota_(e,stage){if(hb2IsQuotaError_(e))console.log('QUOTA STOP during '+stage+': '+e.message+'. Progress is unchanged.');}
 function hb2Expected_(){return [HB2.sr,HB2.en,HB2.store,HB2.sep].join('\n');}
 function hb2Channel_(){const r=YouTube.Channels.list('id,contentDetails',{mine:true});const c=(r.items||[])[0];if(!c||c.id!==HB2.channelId)throw Error('Wrong channel. STOP.');return c;}
 function hb2Sheet_(){const id=PropertiesService.getScriptProperties().getProperty(HB2.sheetKey);if(!id)throw Error('Missing backup; run hb2Prepare.');return SpreadsheetApp.openById(id).getSheets()[0];}
@@ -120,7 +129,8 @@ function hb2Prepare(){
     sh.getRange(1,1,rows.length,6).setValues(rows);sh.setFrozenRows(1);
     p.setProperty(HB2.sheetKey,ss.getId());p.setProperty(HB2.cursorKey,'0');p.setProperty(HB2.readyKey,'true');
     console.log('BACKUP: '+ss.getUrl()+'; PENDING: '+rows.filter(r=>r[4]==='PENDING').length+'; REVIEW: '+review+'; EVIDENCE: '+excluded+'; ALREADY OK: '+ok+'; PRIVATE: '+priv);
-  }finally{lock.releaseLock();}
+  }catch(e){hb2LogQuota_(e,'scan');throw e;}
+  finally{lock.releaseLock();}
 }
 /** Fix existing backup in place, retaining all original descriptions. No YouTube changes. */
 function hb2RepairExistingBackup(){
@@ -188,11 +198,15 @@ function hb2RunBatch(){
         }
         sh.getRange(cursor+2,5,1,2).setValues([[result,new Date()]]);
         cursor++;p.setProperty(HB2.cursorKey,String(cursor));
-      }catch(e){console.log('STOP '+id+': '+e.message);break;}
+      }catch(e){
+        if(hb2IsQuotaError_(e)){console.log('QUOTA STOP '+id+': '+e.message+'. The next run retries this row.');break;}
+        console.log('STOP '+id+': '+e.message);break;
+      }
     }
     console.log('UPDATED THIS RUN '+updated+'; CURSOR '+cursor+'/'+rows.length);
     if(cursor>=rows.length){p.setProperty(HB2.readyKey,'false');console.log('BATCH COMPLETE.');}
-  }finally{lock.releaseLock();}
+  }catch(e){hb2LogQuota_(e,'batch');throw e;}
+  finally{lock.releaseLock();}
 }
 function hb2Daily(){const p=PropertiesService.getScriptProperties();if(p.getProperty(HB2.readyKey)!=='true')hb2Prepare();hb2RunBatch();}
 
