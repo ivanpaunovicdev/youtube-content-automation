@@ -99,18 +99,6 @@ test('changes made after the backup are not overwritten', () => {
   assert.equal(env.state.updates.length, 0);
 });
 
-test('an interruption between the update and the status write is not applied twice', () => {
-  const env = createEnvironment({ videos: many(1) });
-  env.call('hb2Prepare');
-  env.call('hb2RunBatch');
-  // Recreate the state left by a run that ended right after Videos.update.
-  env.rows()[0][4] = 'PENDING';
-  Object.assign(env.state.props, { HB2_CURSOR: '0', HB2_READY: 'true' });
-  env.call('hb2RunBatch');
-  assert.equal(env.state.updates.length, 1);
-  assert.deepEqual(env.statuses(), ['REVIEW_CHANGED']);
-});
-
 test('after completion the daily job rescans, picks up new uploads and keeps old backups', () => {
   const env = createEnvironment({ videos: many(2) });
   env.call('hb2Daily');

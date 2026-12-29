@@ -253,7 +253,8 @@ function hb2RunBatch(){
         else if(hb2Evidence_(v.snippet.title,v.snippet.description,v.status.privacyStatus))result='EXCLUDED_EVIDENCE';
         else{
           const current=v.snippet.description||'',desired=hb2Transform_(current);
-          if(current!==String(r[2]||''))result='REVIEW_CHANGED';
+          // An earlier run may have updated YouTube but failed to save the status.
+          if(current!==String(r[2]||''))result=current===hb2Transform_(String(r[2]||''))?'ALREADY_OK':'REVIEW_CHANGED';
           else if(desired===null)result='REVIEW';
           else if(desired===current)result='ALREADY_OK';
           else{
