@@ -117,6 +117,30 @@ function hb2Ids_(){
   }while(token);
   return ids;
 }
+/**
+ * Writes the backup with ID, title and description as plain text, then reads them back.
+ * A row that still differs is written with a leading apostrophe, which Sheets treats as "text".
+ * If even that is not exact, the row goes to REVIEW and is never updated automatically.
+ */
+function hb2WriteBackup_(sh,rows){
+  sh.getRange(1,1,rows.length,3).setNumberFormat('@');
+  sh.getRange(1,1,rows.length,6).setValues(rows);
+  SpreadsheetApp.flush();
+  const same=(saved,row)=>[0,1,2].every(c=>String(saved[c])===row[c]);
+  const first=sh.getRange(1,1,rows.length,3).getValues();let inexact=0;
+  rows.forEach((row,i)=>{
+    if(same(first[i],row))return;
+    const cells=sh.getRange(i+1,1,1,3);
+    cells.setNumberFormat('General');
+    cells.setValues([row.slice(0,3).map(x=>x?"'"+x:x)]);
+    SpreadsheetApp.flush();
+    if(same(cells.getValues()[0],row))return;
+    inexact++;
+    if(row[4]==='PENDING'){row[4]='REVIEW';sh.getRange(i+1,5).setValue('REVIEW');}
+    console.log('WARNING '+row[0]+': the backup text is not exact.');
+  });
+  return inexact;
+}
 function hb2RowKey_(id,status,description){return [id,status,description].join('\n');}
 /** Rows already recorded in the current sheet, so an unchanged result does not need a new one. */
 function hb2KnownRows_(){
@@ -152,9 +176,9 @@ function hb2Prepare(){
     const counts='REVIEW: '+review+'; EVIDENCE: '+excluded+'; ERROR: '+errors+'; ALREADY OK: '+ok+'; PRIVATE: '+priv;
     if(!fresh){console.log('NO NEW WORK. No sheet created; open cases are in the current sheet. '+counts);return;}
     const ss=SpreadsheetApp.create('Bilingual campaign backup V2 '+new Date().toISOString()),sh=ss.getSheets()[0];sh.setName('Original descriptions');
-    sh.getRange(1,1,rows.length,6).setValues(rows);sh.setFrozenRows(1);
+    const inexact=hb2WriteBackup_(sh,rows);sh.setFrozenRows(1);
     p.setProperty(HB2.sheetKey,ss.getId());p.deleteProperty(HB2.failureKey);p.setProperty(HB2.cursorKey,'0');p.setProperty(HB2.readyKey,'true');
-    console.log('BACKUP: '+ss.getUrl()+'; PENDING: '+rows.filter(r=>r[4]==='PENDING').length+'; '+counts);
+    console.log('BACKUP: '+ss.getUrl()+'; PENDING: '+rows.filter(r=>r[4]==='PENDING').length+'; '+counts+(inexact?'; INEXACT BACKUP: '+inexact:''));
   }catch(e){hb2LogQuota_(e,'scan');throw e;}
   finally{lock.releaseLock();}
 }

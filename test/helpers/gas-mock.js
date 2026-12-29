@@ -26,6 +26,18 @@ function video(id, description, options = {}) {
   };
 }
 
+/** Imitates how Sheets converts a string written to a cell that is not plain text. */
+function convert(value) {
+  if (typeof value !== 'string') return value;
+  if (value.startsWith("'")) return value.slice(1);
+  if (value.startsWith('=')) return '#ERROR!';
+  if (/^-?\d+(\.\d+)?$/.test(value)) return Number(value);
+  if (/^\d+%$/.test(value)) return parseInt(value, 10) / 100;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value) || /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(value)) return new Date(value);
+  if (/^(true|false)$/i.test(value)) return value.toLowerCase() === 'true';
+  return value;
+}
+
 /** Loads one source file with mocked services. `state` is shared by later runs. */
 function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos = [], props = EXAMPLE_CONFIG,
   channelId = props.HB2_CHANNEL_ID } = {}) {
@@ -34,6 +46,11 @@ function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos =
     uploads: videos.map(v => v.id),
     props: { ...props },
     sheets: new Map(),
+    formats: new Map(),
+    /** How a cell formatted as '@' stores a string. Tests can replace it. */
+    plainText: value => value,
+    /** Damages any stored string, to test verification of the backup. */
+    corrupt: value => value,
     triggers: [],
     updates: [],
     logs: [],
@@ -49,16 +66,28 @@ function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos =
   function spreadsheet(id) {
     const grid = state.sheets.get(id);
     if (!grid) throw new Error('Spreadsheet not found: ' + id);
+    const format = (row, col) => state.formats.get(id + ':' + row + ':' + col);
+    const store = (value, row, col) => (typeof value !== 'string' ? value
+      : state.corrupt(format(row, col) === '@' ? state.plainText(value) : convert(value)));
     const sheet = {
       setName() {}, setFrozenRows() {},
       getDataRange: () => ({ getValues: () => structuredClone(grid) }),
-      getRange: (row, col) => ({
-        setValue(value) { grid[row - 1][col - 1] = value; },
+      getRange: (row, col, height = 1, width = 1) => ({
+        getValues: () => structuredClone(grid.slice(row - 1, row - 1 + height).map(r => r.slice(col - 1, col - 1 + width))),
+        setNumberFormat(value) {
+          for (let r = row; r < row + height; r++) {
+            for (let c = col; c < col + width; c++) state.formats.set(id + ':' + r + ':' + c, value);
+          }
+        },
+        setValue(value) { grid[row - 1][col - 1] = store(value, row, col); },
         setValues(values) {
           if (col === 5 && state.onStatusWrite) state.onStatusWrite(values);
+          if (values.length !== height || values.some(line => line.length !== width)) {
+            throw new Error('Range size does not match the data');
+          }
           values.forEach((line, r) => {
             grid[row - 1 + r] = grid[row - 1 + r] || [];
-            line.forEach((value, c) => { grid[row - 1 + r][col - 1 + c] = value; });
+            line.forEach((value, c) => { grid[row - 1 + r][col - 1 + c] = store(value, row + r, col + c); });
           });
         }
       })
@@ -93,7 +122,8 @@ function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos =
         state.sheets.set(id, []);
         return spreadsheet(id);
       },
-      openById: spreadsheet
+      openById: spreadsheet,
+      flush() {}
     },
     ScriptApp: {
       getProjectTriggers: () => state.triggers.slice(),

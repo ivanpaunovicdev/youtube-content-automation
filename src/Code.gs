@@ -64,6 +64,24 @@ function allUploadIds_() {
   return [...new Set(ids)];
 }
 
+/** Writes ID, title and description as plain text and checks that the backup is exact. */
+function writeBackup_(tab, rows) {
+  tab.getRange(1, 1, rows.length, 3).setNumberFormat('@');
+  tab.getRange(1, 1, rows.length, 4).setValues(rows);
+  SpreadsheetApp.flush();
+  const same = (saved, row) => [0, 1, 2].every(c => String(saved[c]) === row[c]);
+  const saved = tab.getRange(1, 1, rows.length, 3).getValues();
+  rows.forEach((row, i) => {
+    if (same(saved[i], row)) return;
+    // Fallback: a leading apostrophe marks the cell as text and is not part of its value.
+    const cells = tab.getRange(i + 1, 1, 1, 3);
+    cells.setNumberFormat('General');
+    cells.setValues([row.slice(0, 3).map(x => (x ? "'" + x : x))]);
+    SpreadsheetApp.flush();
+    if (!same(cells.getValues()[0], row)) throw new Error('Backup is not exact for ' + row[0] + '. Campaign not started.');
+  });
+}
+
 /** Read-only collection + new Google Sheets backup. Run once per campaign. */
 function prepareCampaign() {
   const props = PropertiesService.getScriptProperties();
@@ -84,7 +102,7 @@ function prepareCampaign() {
   }
   const sheet = SpreadsheetApp.create('YouTube content automation - original descriptions');
   const tab = sheet.getSheets()[0];
-  tab.getRange(1, 1, rows.length, 4).setValues(rows);
+  writeBackup_(tab, rows);
   tab.setFrozenRows(1);
   props.setProperties({
     [KEYS.BACKUP]: sheet.getId(),
