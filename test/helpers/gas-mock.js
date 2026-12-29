@@ -41,6 +41,7 @@ function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos =
     now: 0,
     onUpdate: null,
     onList: null,
+    onStatusWrite: null,
     onChannel: null
   };
   const code = source || fs.readFileSync(path.resolve(ROOT, file), 'utf8');
@@ -54,6 +55,7 @@ function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos =
       getRange: (row, col) => ({
         setValue(value) { grid[row - 1][col - 1] = value; },
         setValues(values) {
+          if (col === 5 && state.onStatusWrite) state.onStatusWrite(values);
           values.forEach((line, r) => {
             grid[row - 1 + r] = grid[row - 1 + r] || [];
             line.forEach((value, c) => { grid[row - 1 + r][col - 1 + c] = value; });
@@ -68,6 +70,7 @@ function createEnvironment({ file = 'src/BilingualCampaign.gs', source, videos =
     getProperty: key => (key in state.props ? state.props[key] : null),
     getProperties: () => ({ ...state.props }),
     setProperty(key, value) { state.props[key] = String(value); },
+    deleteProperty(key) { delete state.props[key]; },
     setProperties(values) { for (const key in values) state.props[key] = String(values[key]); }
   };
 

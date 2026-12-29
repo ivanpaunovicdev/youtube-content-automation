@@ -20,7 +20,8 @@ const HB2 = {
  get store(){return '👉 '+HB2.storeUrl+' 👈';},
  sep:'▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬',
  sheetKey:'HB2_BACKUP_SHEET_ID', cursorKey:'HB2_CURSOR',readyKey:'HB2_READY',
- maxUpdates:180,maxMs:200000
+ failureKey:'HB2_FAILURES',
+ maxUpdates:180,maxMs:200000,maxAttempts:3
 };
 /** Settings are read once per execution. A missing value stops the run. */
 let hb2SettingsCache_=null;
@@ -43,6 +44,13 @@ function hb2IsQuotaError_(e){
 }
 /** Logs a quota error that ends a function; the caller rethrows it. */
 function hb2LogQuota_(e,stage){if(hb2IsQuotaError_(e))console.log('QUOTA STOP during '+stage+': '+e.message+'. Progress is unchanged.');}
+/** Counts consecutive failed attempts on one video. Runs stop at a failure, so this adds one per run. */
+function hb2CountFailure_(id){
+  const p=PropertiesService.getScriptProperties(),last=JSON.parse(p.getProperty(HB2.failureKey)||'{}');
+  const count=last.id===id?last.count+1:1;
+  p.setProperty(HB2.failureKey,JSON.stringify({id,count}));
+  return count;
+}
 function hb2Expected_(){return [HB2.sr,HB2.en,HB2.store,HB2.sep].join('\n');}
 function hb2Channel_(){const r=YouTube.Channels.list('id,contentDetails',{mine:true});const c=(r.items||[])[0];if(!c||c.id!==HB2.channelId)throw Error('Wrong channel. STOP.');return c;}
 function hb2Sheet_(){const id=PropertiesService.getScriptProperties().getProperty(HB2.sheetKey);if(!id)throw Error('Missing backup; run hb2Prepare.');return SpreadsheetApp.openById(id).getSheets()[0];}
@@ -127,7 +135,7 @@ function hb2Prepare(){
     }
     const ss=SpreadsheetApp.create('Bilingual campaign backup V2 '+new Date().toISOString()),sh=ss.getSheets()[0];sh.setName('Original descriptions');
     sh.getRange(1,1,rows.length,6).setValues(rows);sh.setFrozenRows(1);
-    p.setProperty(HB2.sheetKey,ss.getId());p.setProperty(HB2.cursorKey,'0');p.setProperty(HB2.readyKey,'true');
+    p.setProperty(HB2.sheetKey,ss.getId());p.deleteProperty(HB2.failureKey);p.setProperty(HB2.cursorKey,'0');p.setProperty(HB2.readyKey,'true');
     console.log('BACKUP: '+ss.getUrl()+'; PENDING: '+rows.filter(r=>r[4]==='PENDING').length+'; REVIEW: '+review+'; EVIDENCE: '+excluded+'; ALREADY OK: '+ok+'; PRIVATE: '+priv);
   }catch(e){hb2LogQuota_(e,'scan');throw e;}
   finally{lock.releaseLock();}
@@ -150,9 +158,23 @@ function hb2RepairExistingBackup(){
       else{status='PENDING';pending++;}
       if(old!==status)sh.getRange(i+2,5).setValue(status);
     });
-    p.setProperty(HB2.cursorKey,'0');p.setProperty(HB2.readyKey,'true');
+    p.deleteProperty(HB2.failureKey);p.setProperty(HB2.cursorKey,'0');p.setProperty(HB2.readyKey,'true');
     console.log('REPAIRED: PENDING '+pending+'; REVIEW '+review+'; EVIDENCE EXCLUDED '+excluded+'; DUPLICATES SKIPPED '+dup);
     console.log('BACKUP PRESERVED. NO YOUTUBE CHANGES.');
+  }finally{lock.releaseLock();}
+}
+/** Returns ERROR rows in the current sheet to PENDING. The next batch tries them again. No YouTube changes. */
+function hb2RetryErrors(){
+  const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Another run active.');
+  try{
+    const p=PropertiesService.getScriptProperties(),sh=hb2Sheet_(),rows=sh.getDataRange().getValues().slice(1);
+    const found=rows.map((r,i)=>r[4]==='ERROR'?i:-1).filter(i=>i>=0);
+    if(!found.length){console.log('No ERROR rows. Nothing changed.');return;}
+    found.forEach(i=>sh.getRange(i+2,5).setValue('PENDING'));
+    p.deleteProperty(HB2.failureKey);
+    p.setProperty(HB2.cursorKey,String(Math.min(found[0],Number(p.getProperty(HB2.cursorKey)||0))));
+    p.setProperty(HB2.readyKey,'true');
+    console.log('ERROR rows returned to PENDING: '+found.length+'. The next batch retries them.');
   }finally{lock.releaseLock();}
 }
 /** Dry-run first 15 pending rows against current YouTube descriptions. No updates. */
@@ -174,13 +196,15 @@ function hb2RunBatch(){
   try{
     hb2Channel_();const p=PropertiesService.getScriptProperties();if(p.getProperty(HB2.readyKey)!=='true'){console.log('No active batch');return;}
     const sh=hb2Sheet_(),rows=sh.getDataRange().getValues().slice(1),start=Date.now(),seen=new Set();
-    let cursor=Number(p.getProperty(HB2.cursorKey)||0),updated=0;
+    let cursor=Number(p.getProperty(HB2.cursorKey)||0),updated=0,failing=p.getProperty(HB2.failureKey);
+    // Fail here if a setting is missing or invalid, so it is never blamed on a video.
+    hb2Expected_();hb2Evidence_('','','unlisted');
     // Avoid duplicate IDs even if old backup has duplicates.
     for(let i=0;i<cursor;i++)if(rows[i][0])seen.add(String(rows[i][0]));
     while(cursor<rows.length&&updated<HB2.maxUpdates&&Date.now()-start<HB2.maxMs){
       const r=rows[cursor],id=String(r[0]||''),status=String(r[4]||'');
       if(!id||seen.has(id)||status!=='PENDING'){cursor++;p.setProperty(HB2.cursorKey,String(cursor));continue;}
-      seen.add(id);
+      seen.add(id);let saving=false;
       try{
         const v=(YouTube.Videos.list('snippet,status',{id}).items||[])[0];let result='';
         if(!v||!['public','unlisted'].includes(v.status.privacyStatus))result='SKIP_VISIBILITY';
@@ -196,11 +220,20 @@ function hb2RunBatch(){
             YouTube.Videos.update({id,snippet},'snippet');result='UPDATED';updated++;
           }
         }
+        saving=true;
         sh.getRange(cursor+2,5,1,2).setValues([[result,new Date()]]);
         cursor++;p.setProperty(HB2.cursorKey,String(cursor));
+        if(failing){p.deleteProperty(HB2.failureKey);failing=null;}
       }catch(e){
         if(hb2IsQuotaError_(e)){console.log('QUOTA STOP '+id+': '+e.message+'. The next run retries this row.');break;}
-        console.log('STOP '+id+': '+e.message);break;
+        console.log('STOP '+id+': '+e.message);
+        if(saving)break; // The video was handled; only saving the progress failed.
+        const attempt=hb2CountFailure_(id);
+        if(attempt<HB2.maxAttempts){console.log('ATTEMPT '+attempt+'/'+HB2.maxAttempts+'. The next run retries this row.');break;}
+        sh.getRange(cursor+2,5,1,2).setValues([['ERROR',new Date()]]);
+        cursor++;p.setProperty(HB2.cursorKey,String(cursor));
+        p.deleteProperty(HB2.failureKey);failing=null;
+        console.log('ERROR '+id+' after '+attempt+' attempts; continuing. Run hb2RetryErrors to try it again.');
       }
     }
     console.log('UPDATED THIS RUN '+updated+'; CURSOR '+cursor+'/'+rows.length);

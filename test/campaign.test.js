@@ -88,16 +88,6 @@ test('a quota error stops the run and the same row is retried next time', () => 
   assert.equal(env.state.updates.length, 5);
 });
 
-test('known limitation: a permanent error on one video blocks the rows behind it', () => {
-  const env = createEnvironment({ videos: many(3) });
-  env.call('hb2Prepare');
-  env.state.onUpdate = r => { if (r.id === 'v0') throw new Error('invalid video metadata'); };
-  env.call('hb2RunBatch');
-  env.call('hb2RunBatch');
-  assert.equal(env.state.props.HB2_CURSOR, '0');
-  assert.deepEqual(env.statuses(), ['PENDING', 'PENDING', 'PENDING']);
-});
-
 test('changes made after the backup are not overwritten', () => {
   const env = createEnvironment({ videos: [video('edited', 'A'), video('hidden', 'B'), video('deleted', 'C')] });
   env.call('hb2Prepare');
