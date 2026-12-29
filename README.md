@@ -4,13 +4,13 @@ A Google Apps Script system that updates promotional text in the descriptions of
 
 ## Project Overview
 
-Editing more than a thousand video descriptions by hand is slow and easy to get wrong. This project does it through the YouTube Data API, with Google Sheets as the backup and audit log and a daily trigger to continue the work.
+Editing more than a thousand video descriptions by hand is slow and easy to get wrong. This project does it through the YouTube Data API, with Google Sheets as the backup and audit log. Campaigns are started by hand when needed. A daily trigger can continue a long campaign, but it is optional and off by default.
 
 The repository contains two generations:
 
 | File | Generation | Purpose |
 | --- | --- | --- |
-| [`src/BilingualCampaign.gs`](src/BilingualCampaign.gs) | V2, current | Two-language promo block, row statuses, manual review, daily scheduling |
+| [`src/BilingualCampaign.gs`](src/BilingualCampaign.gs) | V2, current | Two-language promo block, row statuses, manual review, optional scheduling |
 | [`src/Code.gs`](src/Code.gs) | V1 | Single-language campaign with a separate read-only audit |
 
 V2 is based on the production script, with channel-specific values moved to Script Properties and a set of [reliability fixes](docs/TECHNICAL_NOTES.md#relationship-to-the-production-script) added afterwards. V1 is a generalized edition of the first campaign's code. They use different function names and property keys, so both can be in one Apps Script project.
@@ -24,7 +24,7 @@ V2 is based on the production script, with channel-specific values moved to Scri
 - **Visibility rules:** private videos are skipped, and unlisted videos that match a configurable pattern are excluded.
 - **Quota-aware operation:** updates per run are capped, and quota errors are recognized, logged and never counted against a video.
 - **Failure isolation:** a video that fails in three runs is marked `ERROR` so the rest can continue, and it can be retried later.
-- **Scheduled execution:** a daily trigger continues the active campaign or scans for new work.
+- **Run on demand:** campaigns are started and continued by hand. Daily scheduling is available but must be turned on explicitly.
 - **Local tests:** the full workflow runs against mocked Google services, with no YouTube access.
 
 ## Technology Stack
@@ -35,13 +35,15 @@ JavaScript (Apps Script V8) · Google Apps Script · YouTube Data API v3 · Goog
 
 ```mermaid
 flowchart TD
-    T[Daily trigger: hb2Daily] --> A{Campaign active?}
-    A -- no --> S[Scan the uploads playlist]
+    H[Start by hand: hb2Prepare] --> S[Scan the uploads playlist]
     S --> N{New work found?}
     N -- no --> E[Keep the current sheet]
     N -- yes --> B[Back up and classify rows in a new Google Sheet]
     B --> R[Process PENDING rows from the cursor]
-    A -- yes --> R
+    G[Continue by hand: hb2RunBatch] --> R
+    T[Optional daily trigger: hb2Daily] -.-> A{Campaign active?}
+    A -. no .-> S
+    A -. yes .-> R
     R --> C{Still safe to update?}
     C -- yes --> U[Update the snippet, mark UPDATED]
     C -- no --> M[Mark as skipped, for review or ERROR]
@@ -49,8 +51,8 @@ flowchart TD
     M --> P
     P --> L{Limit, API error or end?}
     L -- no --> R
-    L -- limit or error --> W[Stop and continue in the next run]
-    L -- end --> D[BATCH COMPLETE, next daily run scans again]
+    L -- limit or error --> W[Stop, the next run continues here]
+    L -- end --> D[BATCH COMPLETE]
 ```
 
 Row statuses, failure behavior and the V1/V2 comparison are in the [technical notes](docs/TECHNICAL_NOTES.md).
@@ -62,7 +64,7 @@ Row statuses, failure behavior and the V1/V2 comparison are in the [technical no
 - **1,109 video descriptions updated** over a multi-day automated campaign
 - **1,241 inventory rows processed**
 
-The campaign ran on the production script, before the reliability fixes in this repository. These figures come from the execution logs. They have not been independently reconciled with the final status of each row in the tracking sheet.
+The campaign ran on a daily schedule with the production script, before the reliability fixes in this repository. These figures come from the execution logs. They have not been independently reconciled with the final status of each row in the tracking sheet.
 
 The two numbers measure different things. A processed row is one the cursor has passed. It may have been updated, skipped by a protection rule, or marked for manual review. The last two groups are not broken down here because their exact counts have not been confirmed.
 
@@ -146,23 +148,62 @@ node --test
 
 The tests cover text transformation, batching, quota stops, failed videos, exact backups, interrupted writes, rescans, protection rules, triggers, and agreement between the documentation and the code. One test simulates 60 days of uploads, edits and random failures and checks that no promotion is duplicated, no eligible video is skipped, and every updated video has an exact backup. They use in-memory mocks. They are not integration tests against Google services, and this configurable edition has not been run against a live channel.
 
-## Batch Processing and Scheduling
+## Running a Campaign
+
+The system is meant to be run by hand, when you decide to change descriptions in bulk. Nothing runs in the background unless you turn on scheduling.
+
+### Start a new campaign
+
+1. Run `hb2Status()`. If it shows `READY true`, a campaign is still active: finish it before changing any settings.
+2. Update the Script Properties. If your videos already contain an earlier promo block, read the warning below first.
+3. Follow the four steps in [Dry Run and Verification](#dry-run-and-verification).
+4. Run `hb2RunBatch()`. **This updates live videos.**
+5. Run it again until the log shows `BATCH COMPLETE`. Each run continues where the last one stopped.
+
+A batch stops after 180 updates, or stops starting new rows after 200 seconds. With the default API quota, expect about one full batch per day. Both limits are in the `HB2` object.
+
+> [!WARNING]
+> V2 does not replace a promo block whose text has changed.
+> - **New code or new store link:** the new block is added above the old one, or above what is left of it.
+> - **Same code, new wording:** the videos are marked `REVIEW` and not updated.
+>
+> Try a changed promotion with `hb2UpdateOneTest()` on one video before running a batch.
+
+### Track progress
+
+- **Execution log:** every batch ends with a line such as `UPDATED THIS RUN 180; CURSOR 360/1241`. The cursor shows how many rows have been processed.
+- **Tracking sheet:** filter the `Status` column. `PENDING` rows are waiting, and `REVIEW`, `REVIEW_CHANGED` and `ERROR` rows need attention. The link is in the `hb2Prepare()` log.
+- **`hb2Status()`:** shows whether a campaign is active, the cursor and the sheet ID.
+
+### Optional: scheduled runs
+
+Scheduling is off by default. Adding the code, setting properties or running a campaign by hand never creates a trigger. Only `hb2InstallDaily()` does.
+
+It schedules `hb2Daily()` once a day at about 10:00 Europe/Belgrade, which is useful when a campaign needs several days of quota. Change the time and time zone in the function if needed.
+
+**The trigger does not remove itself when a campaign ends.** While it is installed, each daily run after completion scans the channel and updates any eligible video without the current block. That includes new uploads and videos from which the block was removed by hand. If you do not want this, turn scheduling off as soon as you see `BATCH COMPLETE`.
+
+To turn it off safely:
+
+1. Run `hb2DisableDaily()` from the account that installed the trigger.
+2. Open **Triggers** in the Apps Script editor and check that no `hb2Daily` entry is left.
+
+This does not stop a run already in progress. The campaign state, tracking sheet and descriptions stay as they are, and you can continue an unfinished campaign with `hb2RunBatch()`.
+
+A scan creates a new sheet only if it finds a video to update, or a review or protected case that the current sheet does not already contain with the same description. Otherwise it logs `NO NEW WORK` and keeps the current sheet. A new sheet also lists all cases that are still open. Discovery of new uploads is confirmed by the code and local tests, not yet by production logs.
+
+### Function reference
 
 | Function | Effect |
 | --- | --- |
+| `hb2Prepare()` | Scans the channel and creates a sheet if there is new work |
 | `hb2RunBatch()` | Processes pending rows. **Updates live videos.** |
-| `hb2Daily()` | Prepares a new campaign if none is active, then runs one batch. **Updates live videos.** |
-| `hb2InstallDaily()` | Schedules `hb2Daily` for about 10:00 Europe/Belgrade. Replaces an existing V2 trigger and the first campaign's `autoUpdateMissing` trigger. |
-| `hb2DisableDaily()` | Removes the V2 trigger |
-| `hb2Status()` | Logs the active flag, cursor and backup sheet ID |
+| `hb2Status()` | Logs the active flag, cursor and sheet ID |
 | `hb2RetryErrors()` | Returns `ERROR` rows to the queue for the next batch. Does not change YouTube itself. |
 | `hb2RepairExistingBackup()` | Reclassifies unfinished rows in the current sheet and resets the cursor. Does not change YouTube. |
-
-A batch stops after 180 updates, or stops starting new rows after 200 seconds. Both limits are in the `HB2` object, and the schedule is in `hb2InstallDaily()`.
-
-**New videos:** `BATCH COMPLETE` ends the current campaign but leaves the trigger installed. The next daily run scans the whole channel again and queues any eligible video without the current block. This includes a video from which the block was removed by hand. Videos uploaded during an active campaign wait for that next scan. This behavior is confirmed by the code and local tests, not yet by production logs.
-
-**When a new sheet is created:** a scan creates one only if it finds a video to update, or a review or protected case that the current sheet does not already contain with the same description. Otherwise it logs `NO NEW WORK` with the number of open cases and keeps the current sheet. A new sheet also lists all cases that are still open, so nothing disappears from view.
+| `hb2InstallDaily()` | Turns scheduling on. Replaces an existing V2 trigger and the first campaign's `autoUpdateMissing` trigger. |
+| `hb2DisableDaily()` | Turns scheduling off |
+| `hb2Daily()` | Used by the trigger: prepares a campaign if none is active, then runs one batch. **Updates live videos.** |
 
 ## API Quota Management and Recovery
 
@@ -198,12 +239,14 @@ Google's documented default is 10,000 units per day for these endpoints. A video
 - Line endings are normalized, and blank lines at the start and end of a description are removed.
 - Exact text storage is tested against a mock of Google Sheets and has not yet been confirmed in a real spreadsheet. The read-back check guards against a difference.
 - Only videos returned by the channel's uploads playlist are included.
+- V2 cannot replace an earlier promo block with different text. See [Start a new campaign](#start-a-new-campaign).
 - The block layout, including its emoji and separator, is fixed in the code.
 
 Test on a small or noncritical channel before using this in production.
 
 ## Future Improvements
 
+- Replace a previous promo block when the code, link or wording changes
 - Run an integration test on a separate test channel
 - Send a notification when `REVIEW` or `ERROR` rows need attention
 - Add a restore function that uses the backup sheet

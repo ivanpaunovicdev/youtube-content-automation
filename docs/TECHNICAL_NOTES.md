@@ -100,7 +100,7 @@ Before each update, the batch reads the live video again and repeats the visibil
 | Edited after backup | Updates the live text | Stops and marks `REVIEW_CHANGED` |
 | Failing video | Stops on the same row in every run | Marked `ERROR` after three runs |
 | Updates per run | 150 | 180 |
-| Scheduling | Not included | Daily trigger |
+| Scheduling | Not included | Optional daily trigger, off by default |
 | Audit | `auditCampaign()` | Uses V1's audit |
 
 V1 stays in the repository because its audit is still useful and it is a simpler option for single-language campaigns. The original V1 scripts also contained channel-specific maintenance and diagnostic functions. These are not included.
