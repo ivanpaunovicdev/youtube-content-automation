@@ -117,26 +117,44 @@ function hb2Ids_(){
   }while(token);
   return ids;
 }
-/** New scan; refuses to overwrite an unfinished campaign. */
+function hb2RowKey_(id,status,description){return [id,status,description].join('\n');}
+/** Rows already recorded in the current sheet, so an unchanged result does not need a new one. */
+function hb2KnownRows_(){
+  if(!PropertiesService.getScriptProperties().getProperty(HB2.sheetKey))return new Set();
+  try{return new Set(hb2Sheet_().getDataRange().getValues().slice(1).map(r=>hb2RowKey_(String(r[0]),String(r[4]),String(r[2]))));}
+  catch(e){if(hb2IsQuotaError_(e))throw e;console.log('Current sheet not readable; a new one will be created: '+e.message);return new Set();}
+}
+/**
+ * New scan; refuses to overwrite an unfinished campaign.
+ * Creates a sheet only for new work: a video to update, or a case not yet recorded in the current sheet.
+ * Videos marked ERROR stay ERROR until hb2RetryErrors is run or their description changes.
+ */
 function hb2Prepare(){
   const lock=LockService.getScriptLock();if(!lock.tryLock(1000))throw Error('Another run active.');
   try{
     const p=PropertiesService.getScriptProperties();if(p.getProperty(HB2.readyKey)==='true')throw Error('Existing batch active. Use hb2RepairExistingBackup instead.');
     const ids=hb2Ids_(),rows=[['Video ID','Title','Original description','Original visibility','Status','Processed at']];
-    let priv=0,ok=0,review=0,excluded=0;
+    const known=hb2KnownRows_();let priv=0,ok=0,review=0,excluded=0,errors=0,fresh=0;
+    const add=(id,t,d,vis,status)=>{
+      if(status==='PENDING'&&known.has(hb2RowKey_(id,'ERROR',d))){status='ERROR';errors++;}
+      if(status==='PENDING'||!known.has(hb2RowKey_(id,status,d)))fresh++;
+      rows.push([id,t,d,vis,status,'']);
+    };
     for(let i=0;i<ids.length;i+=50){const r=YouTube.Videos.list('snippet,status',{id:ids.slice(i,i+50).join(','),maxResults:50});
       (r.items||[]).forEach(v=>{const vis=v.status&&v.status.privacyStatus;if(vis==='private'){priv++;return;}if(vis!=='public'&&vis!=='unlisted')return;
         const d=v.snippet.description||'',t=v.snippet.title||'';
-        if(hb2Evidence_(t,d,vis)){excluded++;rows.push([v.id,t,d,vis,'EXCLUDED_EVIDENCE','']);return;}
+        if(hb2Evidence_(t,d,vis)){excluded++;add(v.id,t,d,vis,'EXCLUDED_EVIDENCE');return;}
         const next=hb2Transform_(d);if(next===d){ok++;return;}
-        if(next===null){review++;rows.push([v.id,t,d,vis,'REVIEW','']);return;}
-        rows.push([v.id,t,d,vis,'PENDING','']);
+        if(next===null){review++;add(v.id,t,d,vis,'REVIEW');return;}
+        add(v.id,t,d,vis,'PENDING');
       });
     }
+    const counts='REVIEW: '+review+'; EVIDENCE: '+excluded+'; ERROR: '+errors+'; ALREADY OK: '+ok+'; PRIVATE: '+priv;
+    if(!fresh){console.log('NO NEW WORK. No sheet created; open cases are in the current sheet. '+counts);return;}
     const ss=SpreadsheetApp.create('Bilingual campaign backup V2 '+new Date().toISOString()),sh=ss.getSheets()[0];sh.setName('Original descriptions');
     sh.getRange(1,1,rows.length,6).setValues(rows);sh.setFrozenRows(1);
     p.setProperty(HB2.sheetKey,ss.getId());p.deleteProperty(HB2.failureKey);p.setProperty(HB2.cursorKey,'0');p.setProperty(HB2.readyKey,'true');
-    console.log('BACKUP: '+ss.getUrl()+'; PENDING: '+rows.filter(r=>r[4]==='PENDING').length+'; REVIEW: '+review+'; EVIDENCE: '+excluded+'; ALREADY OK: '+ok+'; PRIVATE: '+priv);
+    console.log('BACKUP: '+ss.getUrl()+'; PENDING: '+rows.filter(r=>r[4]==='PENDING').length+'; '+counts);
   }catch(e){hb2LogQuota_(e,'scan');throw e;}
   finally{lock.releaseLock();}
 }

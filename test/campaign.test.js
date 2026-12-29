@@ -122,7 +122,7 @@ test('after completion the daily job rescans, picks up new uploads and keeps old
   assert.equal(env.state.sheets.size, 2);
   env.call('hb2Daily');
   assert.equal(env.state.updates.length, 3, 'nothing left to update');
-  assert.equal(env.state.sheets.size, 3, 'a backup sheet is created even when nothing is pending');
+  assert.equal(env.state.sheets.size, 2, 'no sheet without new work');
 });
 
 test('while a campaign is active the daily job continues it and does not rescan', () => {
