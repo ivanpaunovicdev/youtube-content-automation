@@ -1,0 +1,10 @@
+{
+  "HB2_CHANNEL_ID": "UC_YOUR_CHANNEL_ID",
+  "HB2_PROMO_CODE": "WELCOME10",
+  "HB2_PRIMARY_LEAD": "Iskoristi promo kod",
+  "HB2_PRIMARY_TAIL": "i ostvari 10% popusta u prodavnici.",
+  "HB2_SECONDARY_LEAD": "Use promo code",
+  "HB2_SECONDARY_TAIL": "for 10% off at the store!",
+  "HB2_STORE_URL": "https://store.example.com/",
+  "HB2_PROTECTED_PATTERN": "evidence|staff review|report only"
+}

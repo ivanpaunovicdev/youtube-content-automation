@@ -9,3 +9,5 @@ token*.json
 backups/
 exports/
 private/
+.clasp.json
+.clasprc.json
